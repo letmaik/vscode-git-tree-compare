@@ -124,6 +124,18 @@
                 "category": "Git Tree Compare"
             },
             {
+                "command": "gitTreeCompare.stageChanges",
+                "title": "Stage Changes",
+                "icon": "$(add)",
+                "category": "Git Tree Compare"
+            },
+            {
+                "command": "gitTreeCompare.unstageChanges",
+                "title": "Unstage Changes",
+                "icon": "$(remove)",
+                "category": "Git Tree Compare"
+            },
+            {
                 "command": "gitTreeCompare.discardAllChanges",
                 "title": "Discard All Changes",
                 "icon": "$(discard)",
@@ -299,6 +311,14 @@
         ],
         "menus": {
             "commandPalette": [
+                {
+                    "command": "gitTreeCompare.stageChanges",
+                    "when": "false"
+                },
+                {
+                    "command": "gitTreeCompare.unstageChanges",
+                    "when": "false"
+                },
                 {
                     "command": "gitTreeCompare.commits.selectAll",
                     "when": "config.gitTreeCompare.showCommitsPanel"
@@ -528,17 +548,17 @@
                 },
                 {
                     "command": "gitTreeCompare.openChanges",
-                    "when": "view == gitTreeCompare && viewItem == file && !config.gitTreeCompare.openChanges",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/ && !config.gitTreeCompare.openChanges",
                     "group": "inline"
                 },
                 {
                     "command": "gitTreeCompare.openFile",
-                    "when": "view == gitTreeCompare && viewItem == file && config.gitTreeCompare.openChanges",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/ && config.gitTreeCompare.openChanges",
                     "group": "inline"
                 },
                 {
                     "command": "gitTreeCompare.discardChanges",
-                    "when": "view == gitTreeCompare && viewItem == file",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/",
                     "group": "inline"
                 },
                 {
@@ -553,17 +573,37 @@
                 },
                 {
                     "command": "gitTreeCompare.openChanges",
-                    "when": "view == gitTreeCompare && viewItem == file && !config.gitTreeCompare.openChanges",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/ && !config.gitTreeCompare.openChanges",
                     "group": "1_open"
                 },
                 {
                     "command": "gitTreeCompare.openFile",
-                    "when": "view == gitTreeCompare && viewItem == file && config.gitTreeCompare.openChanges",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/ && config.gitTreeCompare.openChanges",
                     "group": "1_open"
                 },
                 {
+                    "command": "gitTreeCompare.stageChanges",
+                    "when": "view == gitTreeCompare && (viewItem == file || viewItem == file:partial)",
+                    "group": "1_stage@1"
+                },
+                {
+                    "command": "gitTreeCompare.unstageChanges",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file:/",
+                    "group": "1_stage@2"
+                },
+                {
+                    "command": "gitTreeCompare.stageChanges",
+                    "when": "view == gitTreeCompare && viewItem == folder",
+                    "group": "1_stage@1"
+                },
+                {
+                    "command": "gitTreeCompare.unstageChanges",
+                    "when": "view == gitTreeCompare && viewItem == folder",
+                    "group": "1_stage@2"
+                },
+                {
                     "command": "gitTreeCompare.discardChanges",
-                    "when": "view == gitTreeCompare && viewItem == file",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/",
                     "group": "2_discard"
                 },
                 {
@@ -638,12 +678,12 @@
                 },
                 {
                     "command": "gitTreeCompare.copyPath",
-                    "when": "view == gitTreeCompare && viewItem == file",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/",
                     "group": "3_copy"
                 },
                 {
                     "command": "gitTreeCompare.copyRelativePath",
-                    "when": "view == gitTreeCompare && viewItem == file",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/",
                     "group": "3_copy"
                 },
                 {
@@ -653,7 +693,7 @@
                 },
                 {
                     "command": "gitTreeCompare.openChangesWithDifftool",
-                    "when": "view == gitTreeCompare && viewItem == file && config.gitTreeCompare.openChangesWithDifftool",
+                    "when": "view == gitTreeCompare && viewItem =~ /^file(:|$)/ && config.gitTreeCompare.openChangesWithDifftool",
                     "group": "1_open"
                 }
             ]
@@ -725,6 +765,23 @@
                     "type": "boolean",
                     "description": "Whether to use a compact icon alignment (like Seti file icon theme) where only files have icons.",
                     "default": false
+                },
+                "gitTreeCompare.stageIndicator": {
+                    "type": "string",
+                    "description": "How to mark files whose changes are staged in the index. Applies only when comparing against the working tree.",
+                    "enum": [
+                        "colorAndText",
+                        "color",
+                        "text",
+                        "none"
+                    ],
+                    "enumDescriptions": [
+                        "Color fully staged files with the Git staged color and show a staged or partly staged marker after the name.",
+                        "Color fully staged files with the Git staged color only.",
+                        "Show a staged or partly staged marker after the name only.",
+                        "Do not mark staged files."
+                    ],
+                    "default": "colorAndText"
                 },
                 "gitTreeCompare.iconStyle": {
                     "type": "string",

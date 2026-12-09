@@ -46,6 +46,18 @@ export function activate(context: ExtensionContext) {
         });
     });
 
+    commands.registerCommand(NAMESPACE + '.stageChanges', (node, nodes) => {
+        runAfterInit(() => {
+            provider!.stageChanges(nodes || [node], true);
+        });
+    });
+
+    commands.registerCommand(NAMESPACE + '.unstageChanges', (node, nodes) => {
+        runAfterInit(() => {
+            provider!.stageChanges(nodes || [node], false);
+        });
+    });
+
     commands.registerCommand(NAMESPACE + '.discardAllChanges', node => {
         runAfterInit(() => {
             provider!.discardAllChanges(node);

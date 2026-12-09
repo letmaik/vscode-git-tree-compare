@@ -1,5 +1,7 @@
 ## Unreleased
 
+* Mark staged and partially staged files in the tree, configurable via the new `stageIndicator` setting
+* Add "Stage Changes" and "Unstage Changes" to the file and folder context menus
 * Remember the tree/list view mode across restarts via the new `viewMode` setting [#162](https://github.com/letmaik/vscode-git-tree-compare/issues/162)
 
 ## 1.21.0
