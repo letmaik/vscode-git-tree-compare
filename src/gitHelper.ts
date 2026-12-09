@@ -219,7 +219,16 @@ export interface IDiffStatus {
 
     /** Per-file insertion/deletion counts (undefined when stats are disabled or unavailable) */
     stats: IDiffStats | undefined;
+
+    /** Index state relative to HEAD; undefined when nothing is staged or the right side is not the working tree */
+    stageState?: StageState;
 }
+
+/**
+ * staged: the index differs from HEAD and the working tree matches the index.
+ * partial: the index differs from HEAD and the working tree differs from the index.
+ */
+export type StageState = 'staged' | 'partial';
 
 const MODE_REGULAR_FILE = '100644';
 const MODE_EMPTY = '000000';
@@ -230,6 +239,7 @@ class DiffStatus implements IDiffStatus {
     readonly dstAbsPath: string;
     readonly isSubmodule: boolean;
     stats: IDiffStats | undefined;
+    stageState?: StageState;
 
     constructor(repoRoot: string, public status: StatusCode, srcRelPath: string, dstRelPath: string | undefined, srcMode: string, dstMode: string) {
         this.srcAbsPath = path.join(repoRoot, srcRelPath);
@@ -397,8 +407,30 @@ export async function getDiffStatuses(repo: Repository, ref: string, findRenames
         }
     }
 
+    await applyStageStates(repo, repoRoot, statuses);
+
     statuses.sort((s1, s2) => s1.dstAbsPath.localeCompare(s2.dstAbsPath))
     return statuses;
+}
+
+async function applyStageStates(repo: Repository, repoRoot: string, statuses: IDiffStatus[]): Promise<void> {
+    const listPaths = async (args: string[]): Promise<Set<string>> => {
+        const result = await repo.exec([...AUTO_REFRESH_INDEX_ARGS, 'diff', '--name-only', '-z', '--no-renames', ...args, '--']);
+        return new Set(result.stdout.split('\0').filter(p => p).map(p => path.join(repoRoot, p)));
+    };
+    let staged: Set<string>;
+    let unstaged: Set<string>;
+    try {
+        [staged, unstaged] = await Promise.all([listPaths(['--cached']), listPaths([])]);
+    } catch {
+        return;
+    }
+    for (const entry of statuses) {
+        if (entry.status === 'U' || !staged.has(entry.dstAbsPath)) {
+            continue;
+        }
+        entry.stageState = unstaged.has(entry.dstAbsPath) ? 'partial' : 'staged';
+    }
 }
 
 export async function hasUncommittedChanges(repo: Repository, path: string, ignoreUntracked: boolean = false): Promise<boolean> {
@@ -409,6 +441,15 @@ export async function hasUncommittedChanges(repo: Repository, path: string, igno
     args.push(path);
     const result = await repo.exec(args);
     return result.stdout.trim() !== '';
+}
+
+export async function stagePaths(repo: Repository, absPaths: string[]): Promise<void> {
+    // -A so that deleted paths are staged as deletions.
+    await repo.exec(['add', '-A', '--', ...absPaths]);
+}
+
+export async function unstagePaths(repo: Repository, absPaths: string[]): Promise<void> {
+    await repo.exec(['reset', '-q', '--', ...absPaths]);
 }
 
 export async function rmFile(repo: Repository, absPath: string): Promise<void> {

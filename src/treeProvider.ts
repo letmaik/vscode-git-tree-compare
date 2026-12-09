@@ -13,8 +13,8 @@ import { Repository, Git } from './git/git'
 import { Ref, RefType } from './git/api/git'
 import { anyEvent, filterEvent, eventToPromise } from './git/util'
 import { getDefaultBranch, getHeadModificationDate, getBranchCommit,
-         getDiffStatuses, diffTrees, IDiffStatus, IDiffStats, StatusCode, getAbsGitDir,
-         getWorkspaceFolders, getGitRepositoryFolders, hasUncommittedChanges, rmFile,
+         getDiffStatuses, diffTrees, IDiffStatus, IDiffStats, StatusCode, StageState, getAbsGitDir,
+         getWorkspaceFolders, getGitRepositoryFolders, hasUncommittedChanges, rmFile, stagePaths, unstagePaths,
          listWorktrees, IWorktreeInfo,
          getBranchCommits as gitGetBranchCommits, getUncommittedSummary as gitGetUncommittedSummary,
          getEmptyTreeId, EMPTY_TREE_ID, ICommitInfo, IUncommittedSummary } from './gitHelper'
@@ -29,6 +29,8 @@ import { Octokit } from '@octokit/rest';
 type SortOrder = 'name' | 'path' | 'status' | 'recentlyModified';
 type ViewMode = 'tree' | 'list';
 type IconStyle = 'status' | 'fileTheme';
+
+type StageIndicator = 'colorAndText' | 'color' | 'text' | 'none';
 
 const MAX_DIFF_ENTRIES = 10000;
 const TREE_RESOURCE_SCHEME = 'git-tree-compare';
@@ -58,7 +60,8 @@ class FileElement implements IDiffStatus {
         public status: StatusCode,
         public isSubmodule: boolean,
         public repositoryRoot: string,
-        public stats: IDiffStats | undefined = undefined) {}
+        public stats: IDiffStats | undefined = undefined,
+        public stageState: StageState | undefined = undefined) {}
 
     get label(): string {
         return path.basename(this.dstAbsPath)
@@ -527,8 +530,8 @@ class RepositoryComparison {
             const hasChanged = (folderPath: string, insideTreeRoot: boolean) => {
                 const oldFiles = insideTreeRoot ? this.filesInsideTreeRoot : this.filesOutsideTreeRoot;
                 const newFiles = insideTreeRoot ? filesInsideTreeRoot : filesOutsideTreeRoot;
-                const oldItems = oldFiles.get(folderPath)!.map(f => `${f.status}|${f.dstAbsPath}`);
-                const newItems = newFiles.get(folderPath)!.map(f => `${f.status}|${f.dstAbsPath}`);
+                const oldItems = oldFiles.get(folderPath)!.map(f => `${f.status}|${f.stageState ?? ''}|${f.dstAbsPath}`);
+                const newItems = newFiles.get(folderPath)!.map(f => `${f.status}|${f.stageState ?? ''}|${f.dstAbsPath}`);
                 for (const {files, items} of [{files: oldFiles, items: oldItems},
                                               {files: newFiles, items: newItems}]) {
                     // add direct subdirectories to items list
@@ -674,6 +677,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
     private autoRefresh: boolean;
     private iconsMinimal: boolean;
     private iconStyle: IconStyle;
+    private stageIndicator: StageIndicator;
     fullDiff: boolean;
     findRenames: boolean;
     renameThreshold: number;
@@ -1742,6 +1746,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
         this.autoRefresh = config.get<boolean>('autoRefresh', true);
         this.iconsMinimal = config.get<boolean>('iconsMinimal', false);
         this.iconStyle = config.get<IconStyle>('iconStyle', 'status');
+        this.stageIndicator = config.get<StageIndicator>('stageIndicator', 'colorAndText');
         this.fullDiff = config.get<string>('diffMode') === 'full';
         this.findRenames = config.get<boolean>('findRenames', true);
         this.renameThreshold = config.get<number>('renameThreshold', 50);
@@ -1769,7 +1774,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
                 checkboxState = this.computeFolderCheckboxState(comparison, element);
             }
         }
-        const item = toTreeItem(element, this.openChangesOnSelect, this.iconsMinimal, this.iconStyle, this.showCollapsed, this.viewAsList, this.showDiffStats, checkboxState, this.asAbsolutePath);
+        const item = toTreeItem(element, this.openChangesOnSelect, this.iconsMinimal, this.iconStyle, this.stageIndicator, this.showCollapsed, this.viewAsList, this.showDiffStats, checkboxState, this.asAbsolutePath);
         if (this.collapseGeneration > 0 && element instanceof FolderElement) {
             item.collapsibleState = TreeItemCollapsibleState.Collapsed;
             item.id = getElementId(element) + '#c' + this.collapseGeneration;
@@ -1988,6 +1993,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
         const oldAutoRefresh = this.autoRefresh;
         const oldIconsMinimal = this.iconsMinimal;
         const oldIconStyle = this.iconStyle;
+        const oldStageIndicator = this.stageIndicator;
         const oldFullDiff = this.fullDiff;
         const oldFindRenames = this.findRenames;
         const oldRenameThreshold = this.renameThreshold;
@@ -2013,6 +2019,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
             oldMultiRepositoryView != this.multiRepositoryView ||
             oldIconsMinimal != this.iconsMinimal ||
             oldIconStyle != this.iconStyle ||
+            oldStageIndicator != this.stageIndicator ||
             (!oldAutoRefresh && this.autoRefresh) ||
             oldFullDiff != this.fullDiff ||
             oldFindRenames != this.findRenames ||
@@ -2147,7 +2154,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
                 for (const file of fileEntries) {
                     if (this.fileVisibleInTree(comparison, file.dstAbsPath, relPathBase)) {
                         const dstRelPath = path.relative(relPathBase, file.dstAbsPath);
-                        entries.push(new FileElement(file.srcAbsPath, file.dstAbsPath, dstRelPath, file.status, file.isSubmodule, comparison.repoRoot, file.stats));
+                        entries.push(new FileElement(file.srcAbsPath, file.dstAbsPath, dstRelPath, file.status, file.isSubmodule, comparison.repoRoot, file.stats, file.stageState));
                     }
                 }
             }
@@ -2210,7 +2217,7 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
             for (const file of fileEntries) {
                 if (this.fileVisibleInTree(comparison, file.dstAbsPath, relPathBase)) {
                     const dstRelPath = path.relative(relPathBase, file.dstAbsPath);
-                    entries.push(new FileElement(file.srcAbsPath, file.dstAbsPath, dstRelPath, file.status, file.isSubmodule, comparison.repoRoot, file.stats));
+                    entries.push(new FileElement(file.srcAbsPath, file.dstAbsPath, dstRelPath, file.status, file.isSubmodule, comparison.repoRoot, file.stats, file.stageState));
                 }
             }
         }
@@ -2406,6 +2413,45 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
         }
         for (const [comparison, statuses] of statusesByRepository) {
             await this.doDiscardChanges(comparison, statuses);
+        }
+    }
+
+    async stageChanges(entries: (FileElement | FolderElement)[], stage: boolean) {
+        const filesByRepository = new Map<RepositoryComparison, IDiffStatus[]>();
+        for (const entry of entries) {
+            const comparison = this.getExistingComparison(entry.repositoryRoot);
+            if (!comparison) {
+                continue;
+            }
+            let files = filesByRepository.get(comparison);
+            if (!files) {
+                files = [];
+                filesByRepository.set(comparison, files);
+            }
+            if (entry instanceof FolderElement) {
+                files.push(...comparison.iterFiles(entry.dstAbsPath));
+            } else {
+                files.push(entry);
+            }
+        }
+        for (const [comparison, files] of filesByRepository) {
+            if (comparison.getDiffEndpoints().rightRef !== null) {
+                window.showInformationMessage('Staging is only available when comparing against the working tree.');
+                return;
+            }
+            const targets = files.filter(f => !f.isSubmodule && (stage ? f.stageState !== 'staged' : f.stageState !== undefined));
+            const paths = [...new Set(targets.flatMap(f => [f.srcAbsPath, f.dstAbsPath]))];
+            if (paths.length === 0) {
+                continue;
+            }
+            try {
+                await (stage ? stagePaths : unstagePaths)(comparison.repository, paths);
+            } catch (e: any) {
+                const msg = stage ? 'Staging failed' : 'Unstaging failed';
+                this.log(msg, e);
+                window.showErrorMessage(`${msg}: ${e.message}`);
+            }
+            await comparison.updateDiff(true);
         }
     }
 
@@ -3094,15 +3140,25 @@ function formatDiffStats(stats: IDiffStats): string {
 
 class GitTreeCompareFileDecorationProvider implements FileDecorationProvider {
     provideFileDecoration(uri: Uri): ProviderResult<FileDecoration> {
-        if (uri.scheme !== TREE_RESOURCE_SCHEME || !isStatusCode(uri.query)) {
+        if (uri.scheme !== TREE_RESOURCE_SCHEME) {
             return undefined;
         }
-        return new FileDecoration(getStatusBadge(uri.query), getStatusText(uri.query), getStatusColor(uri.query));
+        const [status, stageState] = uri.query.split(';');
+        const stage = isStageState(stageState) ? stageState : undefined;
+        if (isStatusCode(status)) {
+            const tooltip = stage ? `${getStatusText(status)}, ${getStageText(stage)}` : getStatusText(status);
+            const color = stage === 'staged' ? getStagedColor(status) : getStatusColor(status);
+            return new FileDecoration(getStatusBadge(status), tooltip, color);
+        }
+        if (stage === 'staged') {
+            return new FileDecoration(undefined, undefined, getStagedColor(undefined));
+        }
+        return undefined;
     }
 }
 
 function toTreeItem(element: Element, openChangesOnSelect: boolean, iconsMinimal: boolean,
-                    iconStyle: IconStyle, showCollapsed: boolean, viewAsList: boolean, showDiffStats: boolean,
+                    iconStyle: IconStyle, stageIndicator: StageIndicator, showCollapsed: boolean, viewAsList: boolean, showDiffStats: boolean,
                     checkboxState: TreeItemCheckboxState | undefined,
                     asAbsolutePath: (relPath: string) => string): TreeItem {
     const gitIconRoot = asAbsolutePath('resources/git-icons');
@@ -3120,19 +3176,37 @@ function toTreeItem(element: Element, openChangesOnSelect: boolean, iconsMinimal
         if (statsText) {
             item.tooltip = `${item.tooltip} • ${statsText}`;
         }
+        const stageText = element.stageState ? getStageText(element.stageState) : '';
+        if (stageText) {
+            item.tooltip = `${item.tooltip} • ${stageText}`;
+        }
+        const showStageText = stageIndicator === 'colorAndText' || stageIndicator === 'text';
+        const showStageColor = stageIndicator === 'colorAndText' || stageIndicator === 'color';
+        const descriptionParts: string[] = [];
+        if (element.stageState && showStageText) {
+            descriptionParts.push(getStageMarker(element.stageState));
+        }
         if (viewAsList) {
-            item.description = path.dirname(element.dstRelPath);
-            if (item.description === '.') {
-                item.description = '';
+            const dir = path.dirname(element.dstRelPath);
+            if (dir !== '.') {
+                descriptionParts.push(dir);
             }
         }
-        item.contextValue = element.isSubmodule ? 'submodule' : 'file';
+        if (descriptionParts.length > 0) {
+            item.description = descriptionParts.join(' ');
+        }
+        item.contextValue = element.isSubmodule ? 'submodule'
+            : element.stageState ? `file:${element.stageState}` : 'file';
         item.id = getElementId(element);
         if (iconStyle === 'fileTheme') {
-            item.resourceUri = toTreeResourceUri(element.dstAbsPath, element.status);
+            item.resourceUri = toTreeResourceUri(element.dstAbsPath, element.status, showStageColor ? element.stageState : undefined);
             item.iconPath = ThemeIcon.File;
         } else {
             item.iconPath = path.join(gitIconRoot, toIconName(element.status) + '.svg');
+            if (element.stageState && showStageColor) {
+                // Colors the label only; with no status in the query the provider adds no badge.
+                item.resourceUri = toTreeResourceUri(element.dstAbsPath, undefined, element.stageState);
+            }
         }
         if (checkboxState !== undefined) {
             item.checkboxState = checkboxState;
@@ -3228,8 +3302,27 @@ function uriToAbsPath(uri: Uri): string | undefined {
     return undefined;
 }
 
-function toTreeResourceUri(absPath: string, status?: StatusCode): Uri {
-    return Uri.file(absPath).with({ scheme: TREE_RESOURCE_SCHEME, query: status });
+function toTreeResourceUri(absPath: string, status?: StatusCode, stageState?: StageState): Uri {
+    const query = stageState ? `${status ?? ''};${stageState}` : status;
+    return Uri.file(absPath).with({ scheme: TREE_RESOURCE_SCHEME, query });
+}
+
+function isStageState(value: string | undefined): value is StageState {
+    return value === 'staged' || value === 'partial';
+}
+
+function getStageText(stageState: StageState) {
+    return stageState === 'staged' ? 'Staged' : 'Partially staged';
+}
+
+function getStageMarker(stageState: StageState) {
+    return stageState === 'staged' ? '● staged' : '◐ partly staged';
+}
+
+function getStagedColor(status: StatusCode | undefined): ThemeColor {
+    return status === 'D'
+        ? new ThemeColor('gitDecoration.stageDeletedResourceForeground')
+        : new ThemeColor('gitDecoration.stageModifiedResourceForeground');
 }
 
 function toIconName(status: StatusCode) {

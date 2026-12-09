@@ -24,6 +24,8 @@ In bigger projects with many files it also provides **context**, it gives you a 
 
 - Discard Changes
 
+- Stage and Unstage Changes, with staged and partially staged files marked in the tree
+
 - Automatic refresh on file changes
 
 - Remembers the chosen comparison base per repository
@@ -111,6 +113,8 @@ comparison changes (a new base, or new commits on `HEAD`).
 `gitTreeCompare.refSortOrder` Determines how refs (branches, tags) are sorted when changing the comparison base. Default is `committerdate` which sorts by most recently committed first, making it easy to find recently-used branches. Can be set to `alphabetically` for alphabetical sorting.
 
 `gitTreeCompare.openChangesWithDifftool` When enabled, adds an "Open Changes with Difftool" command to the context menu for files. This command opens the changes in the external diff tool configured in Git (e.g., via `git config diff.tool <tool-name>`). Default is disabled. Note: This requires you to have a difftool configured in your Git settings.
+
+`gitTreeCompare.stageIndicator` Determines how files with staged changes are marked when comparing against the working tree: `colorAndText` (default) colors fully staged files with the Git staged color and shows a "staged" or "partly staged" marker after the name, `color` and `text` show only one of the two, and `none` disables the marks. The tooltip always shows the staged state.
 
 `gitTreeCompare.showDiffStats` When enabled, shows insertion/deletion counts (+N -N) next to each file name in the tree view. Default is disabled.
 
