@@ -43,9 +43,9 @@ const STATUS_SORT_ORDER: { [key: string]: number } = {
     'T': 6  // Type change
 };
 
-interface CheckboxStateInfo {
-    state: TreeItemCheckboxState;
-    timestamp: number; // When the checkbox was checked
+interface StoredCheckedFiles {
+    head: string;
+    files: [string, number][]; // Absolute file path and time checked (ms)
 }
 
 class FileElement implements IDiffStatus {
@@ -99,6 +99,7 @@ type FileSystemElement = FileElement | FolderElement
 interface IComparisonHost {
     readonly gitApi: GitAPI;
     readonly globalState: Memento;
+    readonly workspaceState: Memento;
 
     readonly treeRootIsRepo: boolean;
     readonly fullDiff: boolean;
@@ -144,7 +145,8 @@ class RepositoryComparison {
     filesInsideTreeRoot = new Map<FolderAbsPath, IDiffStatus[]>();
     filesOutsideTreeRoot = new Map<FolderAbsPath, IDiffStatus[]>();
 
-    checkboxStates = new Map<string, CheckboxStateInfo>();
+    private readonly checkedFilesKey: string;
+    checkedFiles = new Map<string, number>();
     searchFilter: string | undefined = undefined;
 
     // Restricts the diff to a subset of commits selected in the commits list.
@@ -167,6 +169,7 @@ class RepositoryComparison {
         public workspaceFolder: string,
         readonly isOutsideWorkspace: boolean) {
         this.treeRoot = this.computeTreeRoot();
+        this.checkedFilesKey = 'checkedFiles_' + repoRoot;
     }
 
     private computeTreeRoot(): FolderAbsPath {
@@ -275,6 +278,14 @@ class RepositoryComparison {
         this.host.globalState.update('baseRef_' + this.repoRoot, baseRef);
     }
 
+    saveCheckedFiles() {
+        const saved: StoredCheckedFiles | undefined = this.checkedFiles.size
+            ? { head: this.headName ?? this.headCommit, files: [...this.checkedFiles] }
+            : undefined;
+        this.host.workspaceState.update(this.checkedFilesKey, saved).then(undefined,
+            error => this.host.log(`Saving checked files failed: ${this.repoRoot}`, error));
+    }
+
     async isHeadChanged(): Promise<boolean> {
         // Note that we can't rely on filesystem change notifications for .git/HEAD
         // because the workspace root may be a subfolder of the repo root
@@ -365,7 +376,20 @@ class RepositoryComparison {
         }
         if (this.headName !== headName) {
             this.host.log(`HEAD ref updated: ${this.headName} -> ${headName}`);
-            this.checkboxStates.clear();
+        }
+        // Restore before the first diff so normal pruning and mtime checks also
+        // cover changes made while VS Code was closed.
+        if (!this.baseRef) {
+            const saved = this.host.workspaceState.get<StoredCheckedFiles>(this.checkedFilesKey);
+            if (saved?.head === HEADref) {
+                this.checkedFiles = new Map(saved.files);
+            } else if (saved) {
+                this.saveCheckedFiles();
+            }
+        } else if ((this.headName ?? this.headCommit) !== HEADref && this.checkedFiles.size) {
+            this.checkedFiles.clear();
+            this.saveCheckedFiles();
+            this.host.fireTreeDataChange();
         }
         if (this.headCommit !== headCommit) {
             this.host.log(`HEAD ref commit updated: ${this.headCommit} -> ${headCommit}`);
@@ -445,7 +469,7 @@ class RepositoryComparison {
 
         const newFilePaths = new Set<string>();
         // Collect files that need mtime checking for async batch processing
-        const filesToCheckMtime: Array<{filePath: string, stateInfo: CheckboxStateInfo}> = [];
+        const filesToCheckMtime: Array<{filePath: string, checkedAt: number}> = [];
 
         for (const entry of diff) {
             const folder = path.dirname(entry.dstAbsPath);
@@ -475,51 +499,39 @@ class RepositoryComparison {
 
             // Collect checked files for mtime checking to reset if modified after being checked
             if (this.host.resetCheckboxOnFileChange) {
-                const stateInfo = this.checkboxStates.get(entry.dstAbsPath);
-                if (stateInfo && stateInfo.state === TreeItemCheckboxState.Checked) {
-                    filesToCheckMtime.push({filePath: entry.dstAbsPath, stateInfo});
+                const checkedAt = this.checkedFiles.get(entry.dstAbsPath);
+                if (checkedAt !== undefined) {
+                    filesToCheckMtime.push({filePath: entry.dstAbsPath, checkedAt});
                 }
             }
         }
 
-        // Check file modification times asynchronously in parallel
-        if (this.host.resetCheckboxOnFileChange && filesToCheckMtime.length > 0) {
-            const statPromises = filesToCheckMtime.map(async ({filePath, stateInfo}) => {
+        let checksChanged = false;
+        if (filesToCheckMtime.length) {
+            await Promise.all(filesToCheckMtime.map(async ({filePath, checkedAt}) => {
                 try {
                     const stats = await fs.promises.stat(filePath);
-                    const fileMtime = stats.mtimeMs;
-
-                    // If file was modified after checkbox was checked, reset it
-                    if (fileMtime > stateInfo.timestamp) {
-                        return filePath;
+                    if (stats.mtimeMs > checkedAt && this.checkedFiles.get(filePath) === checkedAt) {
+                        this.checkedFiles.delete(filePath);
+                        checksChanged = true;
                     }
                 } catch (error: unknown) {
                     // File might be deleted or inaccessible - this is expected in some cases
                     const errorMessage = error instanceof Error ? error.message : String(error);
                     this.host.log(`Could not stat file for checkbox reset check: ${filePath}: ${errorMessage}`);
                 }
-                return null;
-            });
-
-            const pathsToReset = await Promise.all(statPromises);
-            const actualPathsToReset = pathsToReset.filter((filePath): filePath is string => filePath !== null);
-            actualPathsToReset.forEach(filePath => this.checkboxStates.delete(filePath));
-
-            // Fire tree refresh to update checkbox UI
-            if (actualPathsToReset.length > 0) {
-                this.host.fireTreeDataChange();
-            }
+            }));
         }
 
         // Clear checkbox state for files that no longer exist in the diff
-        const pathsToDelete: string[] = [];
-        for (const [filePath] of this.checkboxStates) {
+        for (const filePath of this.checkedFiles.keys()) {
             if (!newFilePaths.has(filePath)) {
-                pathsToDelete.push(filePath);
+                this.checkedFiles.delete(filePath);
+                checksChanged = true;
             }
         }
-        for (const filePath of pathsToDelete) {
-            this.checkboxStates.delete(filePath);
+        if (checksChanged) {
+            this.saveCheckedFiles();
         }
 
         let treeHasChanged = false;
@@ -571,7 +583,7 @@ class RepositoryComparison {
         // Always refresh when sorting by recently modified in list view, as file mtimes may have changed
         const needsRefreshForSorting = this.host.viewAsList && this.host.sortOrder === 'recentlyModified';
 
-        if (fireChangeEvents && (treeHasChanged || needsRefreshForSorting || this.host.showDiffStats)) {
+        if (fireChangeEvents && (treeHasChanged || checksChanged || needsRefreshForSorting || this.host.showDiffStats)) {
             this.host.log('Refreshing tree')
             this.host.fireTreeDataChange();
         }
@@ -732,7 +744,8 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
     private extraRepositoryWatchers = new Map<FolderAbsPath, Disposable>();
     private repositoryUiSubscriptions = new Map<string, Disposable>();
 
-    constructor(private readonly git: Git, readonly gitApi: GitAPI, private readonly outputChannel: OutputChannel, readonly globalState: Memento,
+    constructor(private readonly git: Git, readonly gitApi: GitAPI, private readonly outputChannel: OutputChannel,
+                readonly globalState: Memento, readonly workspaceState: Memento,
                 private readonly asAbsolutePath: (relPath: string) => string) {
         this.readConfig();
     }
@@ -1690,21 +1703,47 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
         }
     }
 
-    private async handleChangeCheckboxState(e: TreeCheckboxChangeEvent<Element>) {
-        for (let [element, state] of e.items) {
-            if (element instanceof FileElement || element instanceof FolderElement) {
-                const comparison = this.getExistingComparison(element.repositoryRoot);
-                if (!comparison) {
-                    continue;
+    private handleChangeCheckboxState(e: TreeCheckboxChangeEvent<Element>) {
+        const changed = new Set<RepositoryComparison>();
+        const checkedAt = Date.now();
+        for (const [element, state] of e.items) {
+            if (!(element instanceof FileElement || element instanceof FolderElement)) {
+                continue;
+            }
+            const comparison = this.getExistingComparison(element.repositoryRoot);
+            if (!comparison) {
+                continue;
+            }
+
+            const files = element instanceof FileElement ? [element]
+                : this.visibleFolderFiles(comparison, element.dstAbsPath, element.useFilesOutsideTreeRoot);
+            for (const file of files) {
+                if (state === TreeItemCheckboxState.Checked) {
+                    comparison.checkedFiles.set(file.dstAbsPath, checkedAt);
+                } else {
+                    comparison.checkedFiles.delete(file.dstAbsPath);
                 }
-                comparison.checkboxStates.set(element.dstAbsPath, {
-                    state: state,
-                    timestamp: Date.now()
-                });
+            }
+            changed.add(comparison);
+
+            // Recompute ancestor checkboxes without rebuilding unrelated repositories.
+            if (!this.hideCheckedFiles && !this.viewAsList) {
+                let root: Element = element;
+                let parent = this.getParent(root);
+                while (parent instanceof FolderElement) {
+                    root = parent;
+                    parent = this.getParent(root);
+                }
+                if (root instanceof FolderElement) {
+                    this._onDidChangeTreeData.fire(root);
+                }
             }
         }
+        for (const comparison of changed) {
+            comparison.saveCheckedFiles();
+        }
         if (this.hideCheckedFiles) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChange();
         }
     }
 
@@ -1762,8 +1801,8 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
         let checkboxState: TreeItemCheckboxState | undefined;
         if (this.showCheckboxes && comparison) {
             if (element instanceof FileElement) {
-                const stateInfo = comparison.checkboxStates.get(element.dstAbsPath);
-                checkboxState = stateInfo?.state ?? TreeItemCheckboxState.Unchecked;
+                checkboxState = comparison.checkedFiles.has(element.dstAbsPath)
+                    ? TreeItemCheckboxState.Checked : TreeItemCheckboxState.Unchecked;
             } else if (element instanceof FolderElement) {
                 // Compute folder state from children: checked if all children are checked
                 checkboxState = this.computeFolderCheckboxState(comparison, element);
@@ -1783,33 +1822,14 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
     }
 
     private computeFolderCheckboxState(comparison: RepositoryComparison, folder: FolderElement): TreeItemCheckboxState {
-        // Check if user explicitly set state on this folder
-        const explicitState = comparison.checkboxStates.get(folder.dstAbsPath);
-        if (explicitState) {
-            return explicitState.state;
-        }
-
-        // Otherwise derive from files: folder is checked only if ALL files under it are checked
-        const files = folder.useFilesOutsideTreeRoot ? comparison.filesOutsideTreeRoot : comparison.filesInsideTreeRoot;
         let hasFiles = false;
-        let allChecked = true;
-
-        for (const [folderPath, fileEntries] of files.entries()) {
-            // Check if this folder is under the target folder
-            if (folderPath === folder.dstAbsPath || folderPath.startsWith(folder.dstAbsPath + path.sep)) {
-                for (const file of fileEntries) {
-                    hasFiles = true;
-                    const stateInfo = comparison.checkboxStates.get(file.dstAbsPath);
-                    if (!stateInfo || stateInfo.state !== TreeItemCheckboxState.Checked) {
-                        allChecked = false;
-                        break;
-                    }
-                }
-                if (!allChecked) break;
+        for (const file of this.visibleFolderFiles(comparison, folder.dstAbsPath, folder.useFilesOutsideTreeRoot)) {
+            if (!comparison.checkedFiles.has(file.dstAbsPath)) {
+                return TreeItemCheckboxState.Unchecked;
             }
+            hasFiles = true;
         }
-
-        return (hasFiles && allChecked) ? TreeItemCheckboxState.Checked : TreeItemCheckboxState.Unchecked;
+        return hasFiles ? TreeItemCheckboxState.Checked : TreeItemCheckboxState.Unchecked;
     }
 
     private hasFiles(comparison: RepositoryComparison): boolean {
@@ -2092,17 +2112,12 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
                relativePath.toLowerCase().includes(searchLower);
     }
 
-    private isFileCheckboxChecked(comparison: RepositoryComparison, dstAbsPath: string): boolean {
-        const stateInfo = comparison.checkboxStates.get(dstAbsPath);
-        return stateInfo?.state === TreeItemCheckboxState.Checked;
-    }
-
     /** Whether this file row should appear in the tree (search + optional hide-checked). */
     private fileVisibleInTree(comparison: RepositoryComparison, dstAbsPath: string, relPathBase: string): boolean {
         if (!this.matchesFilter(comparison, dstAbsPath, relPathBase)) {
             return false;
         }
-        if (this.hideCheckedFiles && this.isFileCheckboxChecked(comparison, dstAbsPath)) {
+        if (this.hideCheckedFiles && comparison.checkedFiles.has(dstAbsPath)) {
             return false;
         }
         return true;
@@ -2112,6 +2127,10 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
         if (!comparison.searchFilter && !this.hideCheckedFiles) {
             return true;
         }
+        return !this.visibleFolderFiles(comparison, folder, useFilesOutsideTreeRoot).next().done;
+    }
+
+    private *visibleFolderFiles(comparison: RepositoryComparison, folder: string, useFilesOutsideTreeRoot: boolean) {
         const files = useFilesOutsideTreeRoot ? comparison.filesOutsideTreeRoot : comparison.filesInsideTreeRoot;
         const relPathBase = useFilesOutsideTreeRoot ? comparison.repoRoot : comparison.treeRoot;
 
@@ -2119,12 +2138,11 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
             if (folderPath === folder || folderPath.startsWith(folder + path.sep)) {
                 for (const file of fileEntries) {
                     if (this.fileVisibleInTree(comparison, file.dstAbsPath, relPathBase)) {
-                        return true;
+                        yield file;
                     }
                 }
             }
         }
-        return false;
     }
 
     private getFileSystemEntries(comparison: RepositoryComparison, folder: string, useFilesOutsideTreeRoot: boolean): FileSystemElement[] {
