@@ -175,7 +175,8 @@ export function activate(context: ExtensionContext) {
         commands.executeCommand('setContext', NAMESPACE + '.hasWorktrees', false);
         commands.executeCommand('setContext', NAMESPACE + '.showRepositoryNodes', false);
 
-        provider = new GitTreeCompareProvider(git, gitApi, outputChannel, context.globalState, context.asAbsolutePath);
+        provider = new GitTreeCompareProvider(git, gitApi, outputChannel, context.globalState,
+            context.workspaceState, context.asAbsolutePath);
         commands.executeCommand('setContext', NAMESPACE + '.viewAsList', provider.viewAsList);
 
         const treeView = window.createTreeView(
@@ -183,6 +184,8 @@ export function activate(context: ExtensionContext) {
             {
                 treeDataProvider: provider,
                 canSelectMany: true,
+                // Include files in collapsed folders even before VS Code fetches their children.
+                manageCheckboxStateManually: true,
             }
         );
 
